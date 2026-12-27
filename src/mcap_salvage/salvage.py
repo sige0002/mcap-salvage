@@ -19,6 +19,7 @@ from .records import (
     MESSAGE,
     Cursor,
     Damage,
+    IndexTail,
     check_index,
     decode,
     definition,
@@ -40,6 +41,8 @@ class Report:
     omitted_attachments: int = 0
     crc_messages: int = 0
     unchecked_messages: int = 0
+    unchecked_channel_messages: int = 0
+    unchecked_schema_messages: int = 0
     withheld_messages: int = 0
     unknown_channel_messages: int = 0
     skipped_chunks: int = 0
@@ -70,6 +73,7 @@ class _Sink:
         self.verified = set(self.definitions)
         self.ambiguous = set()
         self.used = set()
+        self.warned_definition = False
         self.ids = {}
         self.report = report
         self.writer = None
@@ -125,6 +129,21 @@ class _Sink:
             if topic is None:
                 self.report.unknown_channel_messages += 1
                 continue
+            sid = self.definitions[4, ch][2]
+            unchecked_channel = (4, ch) not in self.verified
+            unchecked_schema = bool(sid) and (3, sid) not in self.verified
+            self.report.unchecked_channel_messages += int(unchecked_channel)
+            self.report.unchecked_schema_messages += int(unchecked_schema)
+            if (
+                verified
+                and (unchecked_channel or unchecked_schema)
+                and not self.warned_definition
+            ):
+                self.report.warnings.append(
+                    "Some CRC-checked payloads use channel or schema records without "
+                    "a matching chunk or summary CRC. Check topic names and types separately"
+                )
+                self.warned_definition = True
             if self.writer:
                 self.writer.add_message(
                     self.ids[4, ch], log, raw[start + 9 + MESSAGE.size : end], publish, seq
@@ -159,9 +178,20 @@ def _chunk(data, pos, outer, summary_end, limit, cap, sink, include):
             try:
                 indexed = check_index(data, env.end, limit, messages)
             except Damage as exc:
-                if not env.crc:
+                if env.crc:
+                    report.warnings.append(f"{pos}: {exc}. Used chunk CRC")
+                elif (
+                    isinstance(exc, IndexTail)
+                    and limit == len(data)
+                    and summary_end is None
+                    and outer == env.end
+                ):
+                    # A partial terminal index provides no boundary evidence.
+                    # Both chunk lengths already agree and the payload decoded.
+                    item["index_tail"] = True
+                    report.warnings.append(f"{pos}: {exc}. Chunk remains unchecked")
+                else:
                     raise
-                report.warnings.append(f"{pos}: {exc}. Used chunk CRC")
         if outer != env.end:
             if not (env.crc or indexed):
                 raise Damage("ambiguous outer length")

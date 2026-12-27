@@ -63,6 +63,12 @@ def main(argv=None):
         print(
             f"{report.skipped_chunks:,} skipped chunks · {report.unknown_channel_messages:,} unresolved messages · {report.withheld_messages:,} withheld"
         )
+        if report.unchecked_channel_messages or report.unchecked_schema_messages:
+            print(
+                f"Unverified definitions · {report.unchecked_channel_messages:,} messages "
+                f"with an unchecked channel · {report.unchecked_schema_messages:,} "
+                "with an unchecked schema"
+            )
         if report.original_messages is not None:
             print(f"Original summary reports {report.original_messages:,} messages")
         if report.omitted_attachments or report.omitted_metadata:

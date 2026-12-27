@@ -226,3 +226,79 @@ def test_demo(capsys):
     data = json.loads(capsys.readouterr().out)
     assert data["crc_messages"] == 9 and data["skipped_chunks"] == 1
     assert data["chunks"][-1]["status"] == "crc"
+
+
+@pytest.mark.parametrize("codec", list(CompressionType))
+def test_any_interruption_in_final_index_preserves_complete_chunk(tmp_path, codec):
+    src = tmp_path / "original"
+    data, _, s = fixture(src, codec, crc=False)
+    expected = records(src)
+    offset = s.offsets[max(s.offsets)]
+    assert data[offset] == 7
+    for end in range(offset, s.end + 1):
+        truncated, result = tmp_path / "cut", tmp_path / str(end)
+        truncated.write_bytes(data[:end])
+        scan = salvage(truncated)
+        assert scan.withheld_messages == len(expected) and not scan.recovered
+        report = salvage(truncated, result, include_unchecked=True)
+        assert report.unchecked_messages == len(expected)
+        assert not report.crc_messages and report.partial
+        assert not report.skipped_chunks
+        assert records(result) == expected
+
+
+def test_index_tail_never_overrules_contradictory_evidence(tmp_path):
+    src = tmp_path / "source"
+    data, _, s = fixture(src, CompressionType.NONE, crc=False)
+    pos = sorted(s.offsets)[-2]
+    index = s.offsets[pos]
+    assert data[index] == 7 and s.end > index + 31
+    bad = bytearray(data[: index + 32])
+    bad[index + 15] ^= 1
+    src.write_bytes(bad)
+    report = salvage(src, include_unchecked=True)
+    assert "disagreement" in report.chunks[-1]["reason"]
+    bad = bytearray(data[: index + 16])
+    bad[pos + 1] ^= 1
+    src.write_bytes(bad)
+    report = salvage(src, include_unchecked=True)
+    assert report.chunks[-1]["status"] == "skipped"
+    assert report.skipped_chunks == 1
+
+
+def test_external_uncorroborated_channel_does_not_inherit_chunk_crc(tmp_path, capsys):
+    import zlib
+
+    from mcap.data_stream import RecordBuilder
+    from mcap.records import Channel, Chunk, DataEnd, Footer, Header, Message, Statistics
+
+    def serialize(*records):
+        builder = RecordBuilder()
+        for record in records:
+            record.write(builder)
+        return bytes(builder.end())
+
+    magic = b"\x89MCAP0\r\n"
+    msg = serialize(Message(1, 100, b"{}", 100, 1))
+    content = magic + serialize(
+        Header("", "example"),
+        Channel(1, "/cam0", "json", {}, 0),
+        Chunk("", msg, 100, 100, zlib.crc32(msg), len(msg)),
+        DataEnd(0),
+    )
+    stats = serialize(Statistics(0, 1, {}, 1, 1, 100, 100, 0, 0))
+    footer = serialize(Footer(len(content), 0, 0))
+    raw = (
+        content
+        + stats
+        + footer[:-4]
+        + zlib.crc32(stats + footer[:-4]).to_bytes(4, "little")
+        + magic
+    )
+    src = tmp_path / "changed.mcap"
+    src.write_bytes(raw.replace(b"/cam0", b"/cam1"))
+    assert main([str(src), "--json"]) == 3
+    r = json.loads(capsys.readouterr().out)
+    assert r["crc_messages"] == r["unchecked_channel_messages"] == 1
+    assert r["unchecked_schema_messages"] == 0
+    assert r["partial"] and r["warnings"]

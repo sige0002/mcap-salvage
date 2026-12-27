@@ -24,3 +24,9 @@ The design targets accidental damage to trusted local recordings. The origin and
 Use a stable copy on a filesystem with hard links. The file is mapped read-only. Concurrent truncation can cause an OS-level failure. Allow free disk space for the new file. `--max-chunk-mib` defaults to 256 for each encoded or decoded chunk. Memory also includes the summary, decompression workspace, parsed per-message indexes and output writer. The parser caps definition size at 16 MiB and summary size at 128 MiB. Unknown nested record layouts are skipped conservatively.
 
 An output may omit transforms, clock data or calibrations needed by other messages. A successful read alone does not justify replay on a robot. Inspect recovered timestamps, gaps, topics and TF coverage offline.
+
+### Interrupted terminal indexes
+
+A write can finish a complete chunk and stop inside its [Message Index](https://mcap.dev/spec#message-index-op0x07). If the source ends there without a summary boundary, both chunk length fields agree, the chunk decodes, and the available complete index entries agree with the messages, a truncated tail index no longer discards the whole chunk. An incomplete index cannot repair a length mismatch. The data still requires `--include-unchecked` if the chunk lacks a CRC. Contradictory complete entries still disqualify that unchecked chunk.
+
+`crc_messages` refers to the original chunk payload. Channel and schema declarations can be outside it. `unchecked_channel_messages` and `unchecked_schema_messages` count emitted messages using definitions without a matching chunk or summary CRC at emission. The counters can overlap each other and the payload totals. Using such a definition with a CRC-checked payload produces a warning, `partial=true` and CLI status 3. An absent schema (ID 0) does not count as an unchecked schema. Checksums on a recovered file describe that new file.

@@ -71,3 +71,12 @@ cargo build --locked --manifest-path "$work/mcap-0.25.0/Cargo.toml" --example re
 ```
 
 `recover.py` calls `mcap recover`, `pymcap-cli recover`, `pymcap-cli recover --always-decode-chunk`, and `python -m mcap_salvage INPUT OUTPUT --include-unchecked --json` with the project source on `PYTHONPATH`. Pass `--method` more than once to select commands. Omitting `--rust-recover` skips that example. The CSV goes to stdout, run progress goes to stderr, and `--logs` retains each command's diagnostics.
+
+## Extra controls
+
+Reuse the two pinned recordings and CLI installations above. Compare an interruption at the last chunk boundary, the same cut with 16 index bytes left, a damaged middle length without a summary, a modified external channel, and the three-filter Plant recovery. These controls assume advance knowledge of the damaged Plant interval. Both sequential and indexed reads must agree. A status of 3 signals a partial or uncertain recovery even if the recovered content matches this known reference.
+
+```sh
+"$work/venv/bin/python" bench/challenge.py . "$work/roboracer.mcap" "$work/plant.mcap" \
+  "$work/mcap" "$work/venv/bin/pymcap-cli"
+```

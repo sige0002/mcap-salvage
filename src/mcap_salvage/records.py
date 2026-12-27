@@ -20,6 +20,10 @@ class Damage(ValueError):
     """An envelope, record, declaration or checksum did not validate."""
 
 
+class IndexTail(Damage):
+    """A MessageIndex ends at EOF with no contradictory complete entries."""
+
+
 class Cursor:
     def __init__(self, data, start=0, end=None):
         self.data = data
@@ -268,17 +272,27 @@ def check_index(data, start, limit, messages):
         return False
     expected = {p: (ch, log) for p, _, ch, _, log, _ in messages}
     while start < limit and data[start] == 7:
+        if start + PREFIX.size > limit:
+            raise IndexTail("truncated message index header")
         _, end = prefix(data, start, limit)
-        if end > limit or end - start < 15:
-            raise Damage("truncated message index")
+        size = end - start - 15
+        if size < 0 or size % 16 or size // 16 > len(expected):
+            raise Damage("invalid message index size")
+        if start + 15 > limit:
+            raise IndexTail("truncated message index header")
         channel, n = struct.unpack_from("<HI", data, start + 9)
         if n % 16 or n != end - start - 15:
             raise Damage("invalid message index length")
-        for p in range(start + 15, end, 16):
+        available = min(end, limit) - start - 15
+        for p in range(start + 15, start + 15 + (available // 16) * 16, 16):
             time, offset = struct.unpack_from("<QQ", data, p)
             if expected.pop(offset, None) != (channel, time):
                 raise Damage("message index disagreement")
+        if end > limit:
+            raise IndexTail("truncated message index entries")
         start = end
+    if expected and start == limit:
+        raise IndexTail("incomplete message index at EOF")
     if expected:
         raise Damage("incomplete message index")
     return True

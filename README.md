@@ -57,6 +57,14 @@ Two public ROS 2 recordings, 25 controlled cases, 101 command runs. Counts below
 
 See [all cases, changed messages and invalid outputs](bench/results.csv) and [commands](bench/). The damage is injected. This experiment measures fidelity to known originals. It cannot predict the recovery rate of a failing disk.
 
+### An interrupted index and a stronger recovery control
+
+For the [RoboRacer drive](https://github.com/TUM-AVS/RoboRacer-Dynamics/blob/d3745069ffa6704dbf827c14bb61d634589c92f0/DataAcquisition/bags/stanley_0.6/rosbag2_2025_05_16-11_18_23_0.mcap), cutting 16 bytes into the last index used to drop 176 messages. With `--include-unchecked`, the revised reader and both recovery controls retained **63,001 / 63,001**. When a middle chunk length byte was also damaged in a file ending after the last index, the two recovery controls stopped at 30,880 while MCAP Salvage retained all 63,001. These are exact content comparisons on deliberately damaged copies. This source has no chunk CRC.
+
+On the Plant LZ4 example, an operator who knows the damaged topic, time and surviving index can use three official filters and a merge to get the same 5,017 messages. The table above compares automated recovery commands. [Repeat the stronger controls](bench/#extra-controls).
+
+A payload CRC can leave the topic name unchecked. See [definition coverage and interrupted indexes](docs/recovery.md#interrupted-terminal-indexes) before treating an output as complete.
+
 ## Library
 
 ```python
