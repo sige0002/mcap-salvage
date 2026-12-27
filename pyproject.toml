@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcap-salvage"
+version = "0.1.0"
+description = "Recover intact MCAP sensor messages beyond damaged chunks and account for gaps."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["mcap>=1.7,<2", "zstandard>=0.22", "lz4>=4.3"]
+
+[project.scripts]
+mcap-salvage = "mcap_salvage.cli:main"
+
+[project.optional-dependencies]
+test = ["pytest>=8", "ruff>=0.9"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length=96

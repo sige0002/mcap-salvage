@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 970 304" role="img" aria-labelledby="a b">
+<title id="a">Recovery after one damaged LZ4 chunk</title>
+<desc id="b">Seventeen chunks of Plant 1. The eighth contains seven messages. MCAP Salvage recovers 5017 original messages. The official recover command recovers 150.</desc>
+<rect width="970" height="304" rx="14" fill="#151b26"/>
+<g font-family="system-ui, sans-serif" fill="#f7fafc">
+<text x="30" y="44" font-size="23" font-weight="bold">What survives a broken chunk?</text>
+<text x="940" y="43" text-anchor="end" fill="#b5c6dd" font-size="15">ETH3D PLANT 1   /   5,024 MESSAGES</text>
+<g font-size="16" fill="#b5c6dd"><text x="30" y="104">mcap recover</text><text x="30" y="170">MCAP Salvage</text></g>
+<path stroke="#485263" stroke-width="34" stroke-dasharray="27 6" d="M206 98h561 M206 164h561"/>
+<path stroke="#66dfc9" stroke-width="34" stroke-dasharray="27 6" d="M206 98h231 M206 164h561"/>
+<path stroke="#ff9264" stroke-width="34" d="M437 98h27 M437 164h27"/>
+<g text-anchor="end" font-size="22" font-weight="bold"><text x="939" y="105">150</text><text x="939" y="171" fill="#66dfc9">5,017</text></g>
+<g fill="#ffb697"><path fill="none" stroke="#ff9264" d="M450 188v23H334"/><text x="30" y="217" font-size="16">Chunk 8 of 17   ·   7 messages skipped</text></g>
+<path stroke="#3c4758" d="M30 244H940"/>
+<text x="30" y="277" fill="#b5c6dd" font-size="15">One bit flipped in a copy. Each block represents one chunk, independent of message count.</text>
+</g></svg>
