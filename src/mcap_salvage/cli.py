@@ -3,13 +3,18 @@ import json
 import sys
 from dataclasses import asdict
 
-from .example import example
+from .example import example, slot_example
 from .salvage import salvage
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Recover intact chunks in a closed MCAP recording.", prog="mcap-salvage"
+        description="Recover messages from a closed MCAP. Unchecked output returns status 3.",
+        epilog=(
+            "Partial status concerns message recovery. Source metadata and attachments "
+            "are always omitted, even on status 0."
+        ),
+        prog="mcap-salvage",
     )
     parser.add_argument("source", nargs="?", metavar="INPUT")
     parser.add_argument(
@@ -26,6 +31,11 @@ def main(argv=None):
         help="Include structurally readable records without source chunk CRCs",
     )
     parser.add_argument(
+        "--isolate-unchecked",
+        action="store_true",
+        help="Include unchecked records and try to isolate conflicting records in a plain indexed chunk without a CRC",
+    )
+    parser.add_argument(
         "--max-chunk-mib",
         type=int,
         default=256,
@@ -38,7 +48,10 @@ def main(argv=None):
     if demo and args["source"] is not None or not demo and args["source"] is None:
         parser.error("Choose an INPUT file or --demo")
     try:
-        report = example() if demo else salvage(**args)
+        if demo:
+            report = slot_example() if args["isolate_unchecked"] else example()
+        else:
+            report = salvage(**args)
     except Exception as e:  # noqa: BLE001 - a CLI must also handle codec and filesystem errors
         print(
             json.dumps({"error": str(e)}) if machine else f"mcap-salvage: {e}", file=sys.stderr
@@ -51,7 +64,11 @@ def main(argv=None):
         )
         print(json.dumps(result, sort_keys=True))
     else:
-        if demo:
+        if demo and args["isolate_unchecked"]:
+            print(
+                "Demo. One of ten message lengths changed in an unchecked chunk. Temporary files only."
+            )
+        elif demo:
             print("Demo. Ten messages, one damaged LZ4 chunk, all files temporary.")
         elif report.written:
             print("Wrote", args["output"])
@@ -73,17 +90,35 @@ def main(argv=None):
             print(f"Original summary reports {report.original_messages:,} messages")
         if report.omitted_attachments or report.omitted_metadata:
             print(
-                f"Not copied: {report.omitted_attachments} attachments, {report.omitted_metadata} metadata records"
+                f"Omitted {report.omitted_attachments} attachments and "
+                f"{report.omitted_metadata} metadata records. "
+                "Partial status concerns message recovery only."
             )
+        if report.warning_written and not demo:
+            print("The new file carries a recovery warning. Keep the JSON report with it.")
         if report.withheld_messages:
             print(
                 "Review the input. Use --include-unchecked to accept records without a chunk CRC."
             )
-        if report.unchecked_messages:
-            print("Unchecked payloads may contain undetectable changes.")
+        if report.candidate_slots:
+            print(
+                f"{report.candidate_slots:,} candidate slots in skipped chunks. "
+                "Use --isolate-unchecked to attempt recovery without payload checksums."
+            )
+        if report.omitted_index_slots:
+            print(f"{report.isolated_messages:,} unchecked messages from damaged chunks")
+            for chunk in report.chunks:
+                for gap in chunk.get("excluded_slots", ()):
+                    print(
+                        f"Excluded bytes [{gap['start_byte']}, {gap['end_byte_exclusive']}) "
+                        f"({gap['reason']}). Index shows channel {gap['index_channel']} "
+                        f"at {gap['index_log_ns']} ns"
+                    )
         for item in report.chunks:
             if item["status"] == "skipped":
                 print(f"Skipped at byte {item['offset']} ({item['reason']})")
+                if "isolation_refused" in item:
+                    print(f"Cannot isolate individual messages ({item['isolation_refused']})")
         for warning in report.warnings:
             print(warning)
     return 3 if not demo and (report.partial or not report.recovered) else 0

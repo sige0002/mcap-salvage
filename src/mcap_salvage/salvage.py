@@ -14,6 +14,7 @@ from pathlib import Path
 
 from mcap.writer import Writer
 
+from .isolation import isolate
 from .records import (
     MAGIC,
     MESSAGE,
@@ -29,6 +30,9 @@ from .records import (
     summary,
     unpack,
 )
+
+WARNING_NAME = "mcap-salvage/recovery-warning/v1"
+WARNING_PREFIX = struct.pack("<I", len(WARNING_NAME)) + WARNING_NAME.encode()
 
 
 @dataclass
@@ -50,6 +54,11 @@ class Report:
     chunks: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     written: bool = False
+    isolated_messages: int = 0
+    candidate_slots: int = 0
+    omitted_index_slots: int = 0
+    source_recovery_warning: bool = False
+    warning_written: bool = False
 
     @property
     def recovered(self):
@@ -57,8 +66,11 @@ class Report:
 
     @property
     def partial(self):
+        """Message recovery only. Check omitted_metadata and omitted_attachments separately."""
         return bool(
             self.warnings
+            or self.unchecked_messages
+            or self.omitted_index_slots
             or self.withheld_messages
             or self.skipped_chunks
             or self.unknown_channel_messages
@@ -67,7 +79,9 @@ class Report:
 
 
 class _Sink:
-    def __init__(self, summary, output, report):
+    def __init__(self, summary, output, report, isolate_unchecked):
+        self.summary = summary
+        self.isolate_unchecked = isolate_unchecked
         self.reference = summary.definitions
         self.definitions = self.reference.copy() if summary.status == "crc" else {}
         self.verified = set(self.definitions)
@@ -79,7 +93,7 @@ class _Sink:
         self.writer = None
         if output:
             self.writer = Writer(output, enable_data_crcs=True)
-            self.writer.start(profile=report.profile)
+            self.writer.start(profile=report.profile, library="mcap-salvage")
 
     def declare(self, defs, verified=False):
         for tag, key, args in defs:
@@ -157,11 +171,39 @@ class _Sink:
         return n
 
 
+def _isolated(data, raw, env, limit, sink, item):
+    report = sink.report
+    try:
+        declarations, messages, gaps = isolate(data, raw, env, limit, sink.summary)
+    except Damage as refusal:
+        item["isolation_refused"] = str(refusal)
+        return False
+    item["excluded_slots"] = gaps
+    if not sink.isolate_unchecked:
+        # No declarations from this chunk have been accepted. Some candidate
+        # channels may still be unresolved on a later run.
+        item["candidate_slots"] = len(messages)
+        report.candidate_slots += len(messages)
+        return False
+    sink.declare(declarations)
+    count = sink.emit(raw, messages, verified=False, include=True)
+    item.update(
+        status="isolated-unchecked", emitted=count, records=len(messages), index_matched=False
+    )
+    report.omitted_index_slots += len(gaps)
+    report.isolated_messages += count
+    report.warnings.append(
+        f"Chunk at {item['offset']}: {len(gaps)} conflicting indexed intervals omitted. "
+        f"{count} messages from this damaged chunk remain unchecked"
+    )
+    return True
+
+
 def _chunk(data, pos, outer, summary_end, limit, cap, sink, include):
     report = sink.report
     item = {"offset": pos, "emitted": 0}
     report.chunks.append(item)
-    env = None
+    env = raw = None
     try:
         env = envelope(data, pos, limit)
         item.update(codec=env.codec or "none", start_ns=env.first, end_ns=env.last)
@@ -208,6 +250,17 @@ def _chunk(data, pos, outer, summary_end, limit, cap, sink, include):
         item["emitted"] = sink.emit(raw, messages, bool(env.crc), include)
         return min(limit, env.end)
     except Damage as e:
+        # Reuse only a complete, size-checked, plain chunk with both original
+        # length fields agreeing. Never bypass a failed source CRC.
+        if (
+            raw is not None
+            and not env.codec
+            and not env.crc
+            and outer == env.end
+            and env.end <= limit
+        ) and _isolated(data, raw, env, limit, sink, item):
+            item["reason"] = str(e)
+            return env.end
         item.update(status="skipped", reason=str(e))
         report.skipped_chunks += 1
         # A failed decompressor cannot decide where to resume. Use either a
@@ -231,7 +284,7 @@ def _check_data_crc(data, offset, report):
             )
 
 
-def _scan(data, output, include, cap):
+def _scan(data, output, include, cap, isolate_unchecked=False):
     if data[:8] != MAGIC:
         raise Damage("missing MCAP magic at byte zero")
     code, pos = prefix(data, 8, len(data))
@@ -245,7 +298,7 @@ def _scan(data, output, include, cap):
     report = Report(profile, s.status, s.messages)
     if s.status not in ("crc", "unchecked"):
         report.warnings.append(f"Summary {s.status}. Following data-section boundaries only")
-    sink = _Sink(s, output, report)
+    sink = _Sink(s, output, report, isolate_unchecked)
     if s.end < len(data):
         _check_data_crc(data, s.end, report)
     offsets = sorted(s.offsets)
@@ -281,6 +334,16 @@ def _scan(data, output, include, cap):
                 report.omitted_attachments += 1
             elif tag == 12:
                 report.omitted_metadata += 1
+                if (
+                    not report.source_recovery_warning
+                    and pos + 9 + len(WARNING_PREFIX) <= end
+                    and data[pos + 9 : pos + 9 + len(WARNING_PREFIX)] == WARNING_PREFIX
+                ):
+                    report.source_recovery_warning = True
+                    report.warnings.append(
+                        "Input carries a previous recovery warning. Current CRCs cover the "
+                        "rewritten file only. Earlier losses or unchecked values may remain"
+                    )
             elif tag == 5:
                 raise ValueError("Unchunked MCAP messages are unsupported. Use mcap recover")
             elif tag != 7:
@@ -300,7 +363,27 @@ def _scan(data, output, include, cap):
             pos = anchor
     if not report.chunks:
         raise Damage("No chunk boundaries were found. Need a chunked MCAP file")
+    if report.unchecked_messages:
+        report.warnings.append(
+            "Messages without a source chunk CRC are unchecked. "
+            "Changes to payloads, sequence numbers or publish times may be undetectable"
+        )
     if sink.writer and report.recovered:
+        if report.partial:
+            # Fresh CRCs protect the rewritten recording only. Keep a small
+            # notice with the file even if its separate JSON report is lost.
+            sink.writer.add_metadata(
+                WARNING_NAME,
+                {
+                    "notice": "Previous recovery was partial or unverified. Check the source report.",
+                    "unchecked_messages": str(report.unchecked_messages),
+                    "isolated_messages": str(report.isolated_messages),
+                    "omitted_index_slots": str(report.omitted_index_slots),
+                    "skipped_chunks": str(report.skipped_chunks),
+                    "previous_warning": str(report.source_recovery_warning).lower(),
+                },
+            )
+            report.warning_written = True
         sink.writer.finish()
     return report
 
@@ -310,10 +393,15 @@ def _version(fd):
     return stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def salvage(source, output=None, *, include_unchecked=False, max_chunk_mib=256) -> Report:
+def salvage(
+    source, output=None, *, include_unchecked=False, isolate_unchecked=False, max_chunk_mib=256
+) -> Report:
     """Inspect a closed MCAP or write a new, indexed file. Never overwrite any path."""
     if type(max_chunk_mib) is not int or not 1 <= max_chunk_mib <= 4096:
         raise ValueError("max_chunk_mib must be between 1 and 4096")
+    if not isinstance(include_unchecked, bool) or not isinstance(isolate_unchecked, bool):
+        raise TypeError("Unchecked recovery requires explicit boolean options")
+    include = include_unchecked or isolate_unchecked
     path = Path(output) if output is not None else None
     if path is not None and os.path.lexists(path):
         raise FileExistsError(f"Refusing to overwrite {path}")
@@ -323,11 +411,14 @@ def salvage(source, output=None, *, include_unchecked=False, max_chunk_mib=256) 
             raise Damage("Empty input")
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             if path is None:
-                return _scan(data, None, include_unchecked, max_chunk_mib << 20)
+                report = _scan(data, None, include, max_chunk_mib << 20, isolate_unchecked)
+                if before != _version(stream.fileno()):
+                    raise Damage("Input changed during scan")
+                return report
             with tempfile.TemporaryDirectory(prefix=".mcap-salvage-", dir=path.parent) as temp:
                 stage = Path(temp) / "candidate.mcap"
                 with stage.open("xb") as dest:
-                    report = _scan(data, dest, include_unchecked, max_chunk_mib << 20)
+                    report = _scan(data, dest, include, max_chunk_mib << 20, isolate_unchecked)
                 if before != _version(stream.fileno()):
                     raise Damage("Input changed during recovery")
                 if report.recovered:

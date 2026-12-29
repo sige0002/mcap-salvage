@@ -103,6 +103,7 @@ class Summary:
     status: str = "absent"
     offsets: dict[int, int] = field(default_factory=dict)
     after_index: dict[int, int] = field(default_factory=dict)
+    index_tables: dict[int, tuple[int, int]] = field(default_factory=dict)
     definitions: dict[tuple[int, int], tuple] = field(default_factory=dict)
     messages: int | None = None
 
@@ -139,7 +140,7 @@ def summary(data, header_end):
             if tag == 8:
                 r = Cursor(data, p + 9, end)
                 first, last, offset, length, table_size = r.get("<QQQQI")
-                r.advance(table_size)
+                table_pos = r.advance(table_size)
                 (index_length,) = r.get("<Q")
                 codec = r.text()
                 packed, _raw = r.get("<QQ")
@@ -154,6 +155,7 @@ def summary(data, header_end):
                 ):
                     raise Damage("invalid chunk index")
                 s.offsets[offset] = offset + length
+                s.index_tables[offset + length] = table_pos, table_size
                 if index_length:
                     s.after_index[offset + length] = offset + length + index_length
             p = end

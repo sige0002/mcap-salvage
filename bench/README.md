@@ -1,5 +1,7 @@
 # Recovery benchmark
 
+For individual records inside a damaged plain chunk see the [0.2 isolation benchmark](isolation.md). This page and [results.csv](results.csv) retain the earlier whole-chunk experiment. Since 0.2 the CLI returns status 3 for every unchecked recovery and embeds a warning in written partial outputs. Expect differences in exit codes when rerunning the older experiment. Its exact content metric excludes file-level metadata.
+
 `recover.py` compares four recovery commands on 25 cases based on two real ROS 2 recordings. It also runs the Rust `mcap` crate's recovery example on the case where a write stops inside the final uncompressed chunk. [Full results](results.csv)
 
 | Fixture | Input bytes | Messages | Chunks | Chunk compression | Chunk CRC |

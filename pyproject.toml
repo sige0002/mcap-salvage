@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcap-salvage"
-version = "0.1.0"
-description = "Recover intact MCAP sensor messages beyond damaged chunks and account for gaps."
+version = "0.2.0"
+description = "Recover MCAP recordings across damaged chunks and isolate inconsistent indexed records."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

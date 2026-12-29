@@ -302,3 +302,18 @@ def test_external_uncorroborated_channel_does_not_inherit_chunk_crc(tmp_path, ca
     assert r["crc_messages"] == r["unchecked_channel_messages"] == 1
     assert r["unchecked_schema_messages"] == 0
     assert r["partial"] and r["warnings"]
+
+
+def test_partial_only_describes_message_recovery(tmp_path, capsys):
+    source, output = tmp_path / "source.mcap", tmp_path / "output.mcap"
+    fixture(source, aux=True)
+    assert main([str(source), str(output), "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["omitted_metadata"] == doc["omitted_attachments"] == 1
+    assert doc["written"] and not doc["partial"] and not doc["warning_written"]
+    assert records(source) == records(output)
+    with output.open("rb") as stream:
+        reader = make_reader(stream, validate_crcs=True)
+        assert not list(reader.iter_attachments()) and not list(reader.iter_metadata())
+    assert main([str(source)]) == 0
+    assert "Partial status concerns message recovery only" in capsys.readouterr().out

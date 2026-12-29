@@ -1,69 +1,68 @@
 # MCAP Salvage
 
-**Recover the sensor messages *after* a damaged chunk.** Inspect a closed recording, skip broken chunks and write a new indexed MCAP with a per-chunk report.
+**A length field breaks halfway through a robot recording. Can you still get the next camera frame and arm command?** MCAP Salvage reads a closed file, reports gaps and writes a separate indexed MCAP. It can resume at a later chunk or use a surviving message index to skip individual records inside a damaged chunk.
 
-[![CI](https://github.com/sige0002/mcap-salvage/actions/workflows/ci.yml/badge.svg)](https://github.com/sige0002/mcap-salvage/actions/workflows/ci.yml) · [Reproduce the comparison](bench/) · [Recovery rules](docs/recovery.md) · [日本語](docs/ja.md)
+[![CI](https://github.com/sige0002/mcap-salvage/actions/workflows/ci.yml/badge.svg)](https://github.com/sige0002/mcap-salvage/actions/workflows/ci.yml) · [Message benchmark](bench/isolation.md) · [Chunk benchmark](bench/) · [Recovery rules](docs/recovery.md) · [日本語](docs/ja.md)
 
-![Plant recording with one damaged LZ4 chunk, showing how many messages each recovery method retained](docs/suffix.svg)
+## When this helps
 
-This example uses a public [ETH3D Plant recording](https://huggingface.co/datasets/gpdaniels/slam-datasets/tree/0aa4102e426c0f12c9dcefb772579199cc30c8e2/eth3d-slam). We flipped one bit in the LZ4 frame marker of chunk 8 of 17. The official CLI recovered the first 150 messages. MCAP Salvage also recovered all 4,867 messages after the damaged chunk. Seven messages in that chunk were excluded.
+One broken message length can stop a sequential reader. We flipped one bit in the middle message length of a middle chunk in two public recordings. Every method received the same damaged copy. Scores count messages matching the original topic, encoding, channel metadata, schema, sequence number, both timestamps and every payload byte.
 
-## Try it in a temporary directory
+| Source without chunk CRCs | Original | `mcap recover` | `pymcap-cli` forced decode | `--include-unchecked` | `--isolate-unchecked` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SO100 arm simulation | 1,452 | 726 + 1 changed | 0 | no file | **1,451** |
+| RoboRacer track run | 63,001 | 32,046 + 1 changed | 30,880 | 60,669 | **63,000** |
+
+The new option skipped exactly one interval in each case. An MCAP [message index](https://mcap.dev/spec#message-index-op0x07) repeats the channel, log time and byte position outside the chunk. Those positions let us resume after a damaged message without scanning for patterns in the image or signal data. This requires a complete, **uncompressed, indexed chunk without a source chunk CRC**. The payload encoding can be anything. No ROS installation or message decoder required.
+
+**A readable file can contain wrong measurements.** In a separate test we sampled 48 byte positions uniformly across message records. Forty-seven landed in payload data. **All five commands copied the changed data in all 47 cases**, including both unchecked modes here. If only the index was wrong, isolation dropped one good message on each recording while the official tool retained all messages. For a missing footer alone, try `mcap recover` first.
+
+[See all 400 command runs](bench/isolate.csv) and [reproduce the tests](bench/isolation.md). All damage was injected. These numbers measure specific failure modes and give no estimate of the frequency of real failures.
+
+## Try it
+
+Python 3.10 or newer. Both demos work entirely in temporary directories.
 
 ```sh
 pip install 'git+https://github.com/sige0002/mcap-salvage.git'
-mcap-salvage --demo
+mcap-salvage --demo                      # nine checksummed chunks survive
+mcap-salvage --demo --isolate-unchecked  # nine unchecked messages survive in one chunk
 ```
 
-The demo generates ten messages and damages a temporary copy. Expect nine recovered messages, one skipped chunk and no files left behind. Python 3.10+. No ROS install or network service required.
-
-## Recover a recording
-
-Work on a local copy of a **closed** file. Never scan an active or changing recording. Keep the original.
+Use a stable local copy of a trusted, **closed** recording. Keep the original. Omit the destination for a read-only preview.
 
 ```sh
-# Omit the output to inspect only.
 mcap-salvage recording.mcap
-
-# Write a new file from chunks whose original CRC matches.
-mcap-salvage recording.mcap recovered.mcap --json > report.json
 ```
 
-**Exit code 3 can accompany a useful output.** It means partial recovery, a warning or no eligible messages. Check `written`, `warnings`, the per-topic counts and the chunk list. Code 1 is a failed operation, 2 a usage error, and 0 a run without reported gaps or warnings. Output MCAP paths must be new. Shell redirection replaces an existing JSON file.
+| What the preview shows | Which mode to use |
+| --- | --- |
+| Messages with matching source chunk CRCs | Default. Only copy those messages. |
+| Withheld messages without a chunk CRC | `--include-unchecked` also takes structurally readable messages. |
+| Candidate slots in a skipped chunk | `--isolate-unchecked` includes the previous mode and tries to keep records whose indexed boundaries, channel and log time agree. |
 
-### When the input has no chunk checksums
-
-The [ROS 2 MCAP storage plugin](https://github.com/ros2/rosbag2/blob/rolling/rosbag2_storage_mcap/src/mcap_storage.cpp#L350-L366) disables chunk CRCs by default. The initial scan counts messages it would withhold. To include records that pass structural checks without a matching source checksum, opt in explicitly.
+The [ROS 2 Jazzy MCAP plugin](https://github.com/ros2/rosbag2/blob/53c756042a0fac28d7f9547426fbccdc1b174821/rosbag2_storage_mcap/src/mcap_storage.cpp#L387-L400) disables chunk CRCs and compression by default. Presets can change these settings. Choose a mode based on the file.
 
 ```sh
-mcap-salvage recording.mcap review.mcap --include-unchecked --json > unchecked.json
+# Choose one. Every MCAP destination must be new.
+mcap-salvage recording.mcap checked.mcap
+mcap-salvage recording.mcap review.mcap --include-unchecked
+mcap-salvage recording.mcap isolated.mcap --isolate-unchecked --json > report.json
 ```
 
-**Payload changes may be invisible.** With this option, all four tested CLI methods copied a changed sensor payload in each of three unchecked bit-flip cases. Newly calculated output checksums cannot validate the measurements. Check the recovered file against other sensors and records before using it for training or analysis.
+**Exit code 3 can accompany a useful file.** As of 0.2, any unchecked output triggers `partial=true` and exit 3, even for an undamaged recording. This code also covers gaps, warnings and no eligible messages. The demos return 0 on the expected demonstration result. Code 1 signals an operation failure and 2 a usage error. Shell redirection can replace an existing JSON report.
 
-## Comparison
+**Status covers messages only.** Input attachments and file-level metadata are always omitted, even with `partial=false` and exit 0. Check `omitted_metadata` and `omitted_attachments` separately before relying on calibrations or other supporting files.
 
-Two public ROS 2 recordings, 25 controlled cases, 101 command runs. Counts below require exact agreement with the original, including schema, channel metadata, sequence, both timestamps and every payload byte.
+Look at `written`, `warnings`, `topics` and `chunks[].excluded_slots`. Each excluded interval lists the original file byte range, index channel, index log time and reason. Save the report beside the output. Partial outputs carry a [recovery warning](docs/recovery.md#recovery-warnings) that the tool reports on a later scan, even if every new checksum matches. Compare measurements against independent evidence before training or analysis.
 
-| Case | MCAP Salvage | `mcap recover` 0.4.0 | `pymcap-cli` 0.37.0 with forced decoding |
-| --- | ---: | ---: | ---: |
-| Plant, corrupted LZ4 marker | **5,017** | 150 | 150 |
-| Plant, second marker location | **5,017** | 192 | 192 |
-| Plant, bad outer length and missing tail | **5,024** | 150 | 150 |
-| RoboRacer, bad outer length and missing tail¹ | **63,001** | 30,880 | 30,880 |
-| RoboRacer, interrupted final chunk¹ | 62,916 | 62,825 | 62,825 |
+## When a whole chunk is unreadable
 
-¹ No source chunk CRC. The benchmark enabled `--include-unchecked`. The [Rust crate's recovery example](https://docs.rs/crate/mcap/0.25.0/source/examples/recover.rs) also recovered 62,916 messages from the interrupted write. Forced decoding in `pymcap-cli` tied us on the three decodable Plant payload mutations. For a missing footer alone the ordinary CLI is a good first choice.
+![Plant recording with one damaged LZ4 chunk, showing how many messages each recovery method retained](docs/suffix.svg)
 
-See [all cases, changed messages and invalid outputs](bench/results.csv) and [commands](bench/). The damage is injected. This experiment measures fidelity to known originals. It cannot predict the recovery rate of a failing disk.
+On a public [ETH3D Plant recording](https://huggingface.co/datasets/gpdaniels/slam-datasets/tree/0aa4102e426c0f12c9dcefb772579199cc30c8e2/eth3d-slam), we flipped one bit in the LZ4 frame marker of chunk 8 of 17. The official CLI recovered the first 150 messages. MCAP Salvage also recovered all 4,867 after the damaged chunk and skipped the seven inside it. With advance knowledge of the topic and interval, three official filters and a merge matched that result.
 
-### An interrupted index and a stronger recovery control
-
-For the [RoboRacer drive](https://github.com/TUM-AVS/RoboRacer-Dynamics/blob/d3745069ffa6704dbf827c14bb61d634589c92f0/DataAcquisition/bags/stanley_0.6/rosbag2_2025_05_16-11_18_23_0.mcap), cutting 16 bytes into the last index used to drop 176 messages. With `--include-unchecked`, the revised reader and both recovery controls retained **63,001 / 63,001**. When a middle chunk length byte was also damaged in a file ending after the last index, the two recovery controls stopped at 30,880 while MCAP Salvage retained all 63,001. These are exact content comparisons on deliberately damaged copies. This source has no chunk CRC.
-
-On the Plant LZ4 example, an operator who knows the damaged topic, time and surviving index can use three official filters and a merge to get the same 5,017 messages. The table above compares automated recovery commands. [Repeat the stronger controls](bench/#extra-controls).
-
-A payload CRC can leave the topic name unchecked. See [definition coverage and interrupted indexes](docs/recovery.md#interrupted-terminal-indexes) before treating an output as complete.
+The [chunk benchmark](bench/) covers 25 cases, interrupted writes and harder controls. Forced decoding in `pymcap-cli` tied us on all three decodable Plant payload mutations. The [Rust crate recovery example](https://docs.rs/crate/mcap/0.25.0/source/examples/recover.rs) tied us on an interrupted final uncompressed chunk. The [extra controls](bench/#extra-controls) include a damaged middle chunk length without a summary and an interrupted last index.
 
 ## Library
 
@@ -71,13 +70,17 @@ A payload CRC can leave the topic name unchecked. See [definition coverage and i
 from mcap_salvage import salvage
 
 scan = salvage("recording.mcap")
-print(scan.crc_messages, scan.withheld_messages, scan.skipped_chunks)
+print(scan.crc_messages, scan.withheld_messages, scan.candidate_slots)
 for chunk in scan.chunks:
-    if chunk["status"] == "skipped":
-        print(chunk["offset"], chunk["reason"])
+    for gap in chunk.get("excluded_slots", []):
+        print(gap["start_byte"], gap["end_byte_exclusive"], gap["reason"])
+
+# Explicit opt-in after review
+report = salvage("recording.mcap", "review.mcap", isolate_unchecked=True)
+print(report.written, report.partial, report.isolated_messages)
 ```
 
-Supports chunked MCAP with plain, Zstandard or LZ4 payloads. Output retains recovered messages with schema and channel definitions. File-level metadata and attachments are excluded. The tool cannot reconstruct a missing measurement, repair a decoder stream inside a compressed chunk, or recover unchunked fastwrite records. [Read the decision rules and limitations](docs/recovery.md).
+The general reader supports plain, Zstandard and LZ4 chunks. Output retains accepted messages with schema and channel definitions. Source file-level metadata and attachments are excluded. Unchunked `fastwrite` recordings, arbitrary video files and broken compression streams inside a chunk fall outside the recovery model. If you only need JPEGs, [a general image recovery tool matched all 240 images in our arm fixture](bench/isolation.md#other-controls). [Read the decision rules and limitations](docs/recovery.md).
 
 ## Develop
 
@@ -85,6 +88,7 @@ Supports chunked MCAP with plain, Zstandard or LZ4 payloads. Output retains reco
 pip install -e '.[test]'
 pytest -q
 ruff check .
+ruff format --check .
 ```
 
 MIT · Original recordings retain their own terms.
